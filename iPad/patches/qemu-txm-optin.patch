@@ -1,0 +1,18 @@
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -707,7 +707,14 @@
+ 
+ #if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+     if (__builtin_available(iOS 26, visionOS 26, watchOS 26, tvOS 26, *)) {
+-        if (is_debugger_attached()) {
++        /*
++         * Boot Chime: only on devices with TXM (A15/M2 and newer), where a
++         * debugger script (StikDebug) must handle this breakpoint. On older
++         * devices such as M1 iPads JIT works without it, and an unexpected
++         * brk would stop the app under a plain debugger like Xcode's.
++         */
++        const char *txm = getenv("PPC_JIT_TXM");
++        if (txm && *txm == '1' && is_debugger_attached()) {
+             /* let debugger modify the page permission */
+             break_prepare_jit_region(buf_rx, size);
+         }

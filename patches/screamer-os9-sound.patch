@@ -1,0 +1,276 @@
+diff --git a/hw/audio/screamer.c b/hw/audio/screamer.c
+index 98a21603..aed0b394 100644
+--- a/hw/audio/screamer.c
++++ b/hw/audio/screamer.c
+@@ -65,6 +65,46 @@
+ /* Audio */
+ static const char *s_spk = "screamer";
+ 
++/*
++ * Boot Chime: optional statistics on stderr, once a second, when the
++ * environment has PPC_SCREAMER_TRACE=1: callbacks, callbacks that found
++ * no sound to play, frames played, control register writes, rate.
++ */
++static struct {
++    bool on, checked;
++    int64_t since;
++    unsigned callbacks, starved, frames, control_writes, reopens;
++    unsigned tx_calls, tx_bytes, tx_ends, deferred, flushes;
++} trace;
++
++static void screamer_trace_tick(ScreamerState *s)
++{
++    if (!trace.checked) {
++        const char *env = getenv("PPC_SCREAMER_TRACE");
++        trace.on = env && *env == '1';
++        trace.checked = true;
++    }
++    if (!trace.on) {
++        return;
++    }
++    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++    if (!trace.since) {
++        trace.since = now;
++    }
++    if (now - trace.since >= 1000) {
++        fprintf(stderr, "screamer %lld: callbacks %u starved %u frames %u control %u reopens %u rate %u buffer %d"
++                " | dma tx %u (%u bytes) ends %u deferred %u flushes %u\n",
++                (long long)now, trace.callbacks, trace.starved, trace.frames,
++                trace.control_writes, trace.reopens, s->rate, s->samples,
++                trace.tx_calls, trace.tx_bytes, trace.tx_ends, trace.deferred, trace.flushes);
++        memset(&trace, 0, sizeof(trace));
++        trace.on = trace.checked = true;
++        trace.since = now;
++    }
++}
++
++
++
+ static void pmac_screamer_tx_transfer(ScreamerState *s)
+ {
+     DBDMA_io *io = &s->io;
+@@ -82,7 +122,11 @@ static void pmac_screamer_tx_transfer(ScreamerState *s)
+     s->wpos += samples;
+ 
+     /* Continue DBDMA if we have completed the transfer, otherwise defer */
++    if (io->len) {
++        trace.deferred++;
++    }
+     if (io->len == 0) {
++        trace.tx_ends++;
+         SCREAMER_DPRINTF("-> End of transfer\n");
+         io->dma_end(io);
+     }
+@@ -95,6 +139,8 @@ static void pmac_screamer_tx(DBDMA_io *io)
+     SCREAMER_DPRINTF("DMA TX transfer: addr %" HWADDR_PRIx
+                      " len: %x\n", io->addr, io->len);
+ 
++    trace.tx_calls++;
++    trace.tx_bytes += io->len;
+     memcpy(&s->io, io, sizeof(DBDMA_io));
+     //if (s->wpos + (s->io.len >> s->shift) > s->samples) {
+     //    return;
+@@ -110,6 +156,7 @@ static void pmac_screamer_tx_flush(DBDMA_io *io)
+     uint16_t cmd;
+ 
+     SCREAMER_DPRINTF("DMA TX flush!\n");
++    trace.flushes++;
+ #if 0
+     cmd = le16_to_cpu(current->command) & COMMAND_MASK;
+     if (cmd == OUTPUT_MORE || cmd == OUTPUT_LAST ||
+@@ -125,8 +172,23 @@ static void pmac_screamer_tx_flush(DBDMA_io *io)
+ 
+     ch->io.processing = false;
+ 
++    /*
++     * Boot Chime: report progress for output too, as the 2021 version did.
++     * Mac OS 9 flushes the channel many times a second and reads the
++     * current descriptor's residual count to know how far playback got;
++     * without it QuickTime's clock stood still and its sound came out in
++     * scraps. The residual is what this device hasn't taken yet.
++     */
++    ScreamerState *s = io->opaque;
+     cmd = le16_to_cpu(current->command) & COMMAND_MASK;
+-    if (cmd == INPUT_MORE || cmd == INPUT_LAST) {
++    if (cmd == OUTPUT_MORE || cmd == OUTPUT_LAST) {
++        current->xfer_status = cpu_to_le16(ch->regs[DBDMA_STATUS]);
++        current->res_count = cpu_to_le16(s->io.len);
++
++        dma_memory_write(&address_space_memory, ch->regs[DBDMA_CMDPTR_LO],
++                         &ch->current, sizeof(dbdma_cmd),
++                         MEMTXATTRS_UNSPECIFIED);
++    } else if (cmd == INPUT_MORE || cmd == INPUT_LAST) {
+         current->xfer_status = cpu_to_le16(ch->regs[DBDMA_STATUS]);
+         current->res_count = cpu_to_le16(io->len);
+ 
+@@ -184,50 +246,61 @@ static void screamerspk_callback(void *opaque, int free_b)
+ {
+     ScreamerState *s = opaque;
+     DBDMA_io *io = &s->io;
+-    int samples, generated;
+ 
+-    if (free_b == 0) {
+-        return;
+-    }
++    trace.callbacks++;
++    screamer_trace_tick(s);
+ 
+-    if (s->wpos - s->rpos == 0) {
+-        return;
+-    }
++    /*
++     * Boot Chime: advance only by what the audio backend accepted (the
++     * original advanced by everything offered, dropping the rest), and
++     * refill from the deferred DMA transfer as soon as the buffer drains
++     * instead of on a later callback, so playback doesn't run dry.
++     */
++    while (free_b > 0) {
++        if (s->rpos >= s->wpos) {
++            s->wpos = 0;
++            s->rpos = 0;
++            if (!io->len) {
++                trace.starved++;
++                return;
++            }
+ 
+-    samples = MIN(s->samples, free_b >> s->shift);
+-    generated = MIN(samples, s->wpos - s->rpos);
++            DBDMA_channel *ch = io->channel;
++            uint32_t status = ch->regs[DBDMA_STATUS];
+ 
+-    AUD_write(s->voice, s->mixbuf + (uintptr_t)(s->rpos << s->shift),
+-              generated << s->shift);
++            SCREAMER_DPRINTF("Continue deferred transfer\n");
+ 
+-    SCREAMER_DPRINTF("  - generated %d, wpos %d, rpos %d\n", generated, s->wpos, s->rpos);
+-    
+-    s->regs[FRAME_CNT_REG] += generated;
+-    s->rpos += generated;
+-    if (s->rpos < s->wpos) {
+-        return;
+-    }
++            /* Disable channel so we only complete the current transfer */
++            ch->regs[DBDMA_STATUS] &= ~RUN;
+ 
+-    s->wpos = 0;
+-    s->rpos = 0;
++            /* Perform deferred transfer */
++            pmac_screamer_tx_transfer(s);
+ 
+-    if (io->len) {
+-        DBDMA_channel *ch = io->channel;
+-        uint32_t status = ch->regs[DBDMA_STATUS];
++            /* Re-enable channel */
++            ch->regs[DBDMA_STATUS] = status;
+ 
+-        SCREAMER_DPRINTF("Continue deferred transfer\n");
++            /* Kick channel to continue */
++            DBDMA_kick(container_of(ch, DBDMAState, channels[ch->channel]));
+ 
+-        /* Disable channel so we only complete the current transfer */
+-        ch->regs[DBDMA_STATUS] &= ~RUN;
++            if (s->wpos == 0) {
++                return;
++            }
++        }
+ 
+-        /* Perform deferred transfer */
+-        pmac_screamer_tx_transfer(s);
++        int samples = MIN(free_b >> s->shift, s->wpos - s->rpos);
++        size_t written = AUD_write(s->voice, s->mixbuf + (uintptr_t)(s->rpos << s->shift),
++                                   samples << s->shift);
++        int done = written >> s->shift;
+ 
+-        /* Re-enable channel */
+-        ch->regs[DBDMA_STATUS] = status;
++        SCREAMER_DPRINTF("  - wrote %d of %d, wpos %d, rpos %d\n", done, samples, s->wpos, s->rpos);
+ 
+-        /* Kick channel to continue */
+-        DBDMA_kick(container_of(ch, DBDMAState, channels[ch->channel]));
++        if (done == 0) {
++            return;
++        }
++        s->regs[FRAME_CNT_REG] += done;
++        trace.frames += done;
++        s->rpos += done;
++        free_b -= done << s->shift;
+     }
+ }
+ 
+@@ -236,15 +309,44 @@ static void screamer_update_settings(ScreamerState *s)
+     struct audsettings as = { s->rate, 2, AUDIO_FORMAT_S16,
+         1 };
+ 
++    /*
++     * Boot Chime: Mac OS 9 writes the control register often. Reopening
++     * the voice and allocating a new, empty buffer every time threw away
++     * the sound queued so far (and leaked the old buffer), so only do it
++     * when the sample rate actually changes.
++     */
++    if (s->voice && s->mixbuf && s->voice_rate == s->rate) {
++        return;
++    }
++    trace.reopens++;
++
+     s->voice = AUD_open_out(s->be, s->voice, s_spk, s, screamerspk_callback, &as);
+     if (!s->voice) {
+         error_report("Could not open voice");
+         exit(1);
+     }
++    s->voice_rate = s->rate;
+ 
+     s->shift = 2;
+-    s->samples = AUD_get_buffer_size_out(s->voice) >> s->shift;
+-    s->mixbuf = g_malloc0(s->samples << s->shift);
++    /*
++     * Boot Chime: a small buffer, 128 frames (2.9 ms at 44.1 kHz). This
++     * device takes Mac OS 9's DMA buffers as fast as its own buffer has
++     * room, while OS 9 writes new sound just ahead of the playback position
++     * it reads many times a second. With a large buffer here (the host's
++     * 1025 frames, or 16 KB) the device ran far ahead of that position, so
++     * OS 9's sound landed in buffers already taken and silence played:
++     * sound came in scraps and QuickTime's clock stood still. Measured with
++     * a 10 s tone: 128 frames plays it whole; 512 and up break it up; 64
++     * cuts it short.
++     */
++    int samples = 128;
++    if (!s->mixbuf || samples != s->samples) {
++        g_free(s->mixbuf);
++        s->samples = samples;
++        s->mixbuf = g_malloc0(s->samples << s->shift);
++        s->wpos = 0;
++        s->rpos = 0;
++    }
+ 
+     AUD_set_active_out(s->voice, true);
+ }
+@@ -271,6 +373,9 @@ static void screamer_reset(DeviceState *dev)
+     memset(&s->io, 0, sizeof(DBDMA_io));
+ 
+     s->rate = 44100;
++    s->voice_rate = 0;
++    s->wpos = 0;
++    s->rpos = 0;
+     screamer_update_settings(s);
+ 
+     s->bpos = 0;
+@@ -293,6 +398,7 @@ static void screamer_realizefn(DeviceState *dev, Error **errp)
+ 
+ static void screamer_control_write(ScreamerState *s, uint32_t val)
+ {
++    trace.control_writes++;
+     SCREAMER_DPRINTF("%s: val %" PRId32 "\n", __func__, val);
+         
+     /* Basic rate selection */
+diff --git a/include/hw/audio/screamer.h b/include/hw/audio/screamer.h
+index 2975bfef..2838061c 100644
+--- a/include/hw/audio/screamer.h
++++ b/include/hw/audio/screamer.h
+@@ -58,6 +58,7 @@ struct ScreamerState {
+     uint32_t bpos;
+     uint32_t ppos;
+     uint32_t rate;
++    uint32_t voice_rate;    /* rate the voice is open at (Boot Chime) */
+     DBDMA_io io;
+ 
+     uint32_t regs[6];

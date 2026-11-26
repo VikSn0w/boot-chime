@@ -1,0 +1,26 @@
+vm/
+*.qcow2
+*.iso
+.DS_Store
+build/
+.build/
+shared/
+
+# iPad: QEMU build workspace, staged frameworks/firmware, generated project
+iPad/deps/
+iPad/Vendor/
+iPad/Resources/qemu/
+iPad/PPCStudioPad.xcodeproj/
+
+# Mini vMac core gathered by vmac/build-vmac.sh
+vmac/core/
+
+# Apple's ROM and System disks for the Macintosh 128K
+Mac128K/
+
+# exFAT/AppleDouble metadata, built apps
+._*
+*.ipa
+
+# Personal signing details (copy iPad/Signing.example.yml)
+iPad/Signing.yml

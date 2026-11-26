@@ -1,0 +1,26 @@
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -666,6 +666,23 @@
+     vm_prot_t cur_prot, max_prot;
+     int orig_prot = PROT_READ | PROT_WRITE;
+ 
++    /*
++     * Boot Chime: the app may have prepared the JIT region already, at
++     * launch, while StikDebug's script was attached to handle the
++     * brk #0x69 request ("rw,rx,size" in hex). On iPadOS 27 even M1 iPads
++     * need that, and QEMU itself only starts long after the script leaves.
++     */
++    const char *prealloc = getenv("PPC_JIT_PREALLOC");
++    if (prealloc) {
++        unsigned long long pre_rw = 0, pre_rx = 0, pre_size = 0;
++        if (sscanf(prealloc, "%llx,%llx,%llx", &pre_rw, &pre_rx, &pre_size) == 3 && pre_size >= size) {
++            region.start_aligned = (void *)(uintptr_t)pre_rw;
++            region.total_size = pre_size;
++            tcg_splitwx_diff = (uintptr_t)pre_rx - (uintptr_t)pre_rw;
++            return PROT_READ | PROT_WRITE;
++        }
++    }
++
+ #if TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+     /* iOS 26 with TXM requires new workaround*/
+     if (__builtin_available(iOS 26, visionOS 26, watchOS 26, tvOS 26, *)) {

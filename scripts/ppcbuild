@@ -1,0 +1,110 @@
+#!/bin/zsh
+# Builds a Mac OS X project for PowerPC inside the Leopard VM and copies the
+# products back to the Mac.
+#
+#   ppcbuild [project-dir] [-- build arguments...]
+#
+# Projects with an .xcodeproj are built with xcodebuild (Release by default);
+# projects with a Makefile are built with make and should put products in build/.
+# Products land in <project>/build-ppc/. The VM is started without a window if
+# it isn't running. Only files changed since the last build are sent.
+set -euo pipefail
+
+SCRIPT=${0:A}
+ROOT=${SCRIPT:h:h}
+VM="$ROOT/vm"
+SSH=(ssh -F "$VM/ssh/config" -o BatchMode=yes)
+
+say() { print -P "%F{cyan}ppcbuild:%f $*" >&2; }
+die() { print -P "%F{red}ppcbuild:%f $*" >&2; exit 1; }
+
+# Arguments: optional project dir, then everything after -- goes to the build tool.
+project=.
+build_args=()
+while (( $# )); do
+  case $1 in
+    --) shift; build_args=("$@"); break ;;
+    -h|--help) sed -n '2,10p' "$SCRIPT" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) project=$1; shift ;;
+  esac
+done
+[[ -d $project ]] || die "no such directory: $project"
+project=${project:A}
+name=${project:t}
+remote="ppcbuild/$name"
+
+if [[ -n $(print -l "$project"/*.xcodeproj(N)) ]]; then
+  kind=xcode
+elif [[ -f $project/Makefile ]]; then
+  kind=make
+else
+  die "$name has neither an .xcodeproj nor a Makefile"
+fi
+
+# --- Make sure Leopard is up ---------------------------------------------------
+if ! "${SSH[@]}" -o ConnectTimeout=3 ppc-vm true 2>/dev/null; then
+  qemu_pid=$(pgrep -f "qemu-system-ppc.*Boot Chime" | head -1 || true)
+  if [[ -z $qemu_pid ]]; then
+    say "starting Leopard (no window; resumes a suspended session)…"
+    EMBED=1 nohup "$ROOT/scripts/run-vm.sh" > "$VM/qemu.log" 2>&1 &!
+    qemu_pid=$!  # run-vm.sh execs QEMU, so this becomes QEMU's pid
+  fi
+  say "waiting for Leopard to boot…"
+  for i in {1..120}; do
+    "${SSH[@]}" -o ConnectTimeout=3 ppc-vm true 2>/dev/null && break
+    kill -0 $qemu_pid 2>/dev/null || die "QEMU exited: $(tail -2 "$VM/qemu.log")"
+    (( i == 120 )) && die "Leopard didn't come up in 6 minutes"
+    sleep 3
+  done
+  "$ROOT/scripts/guest-ready.sh"
+fi
+
+# --- Send changed files ----------------------------------------------------------
+# Leopard's rsync is too old for macOS's openrsync, so files go over tar.
+stamps="$VM/ppcbuild"
+mkdir -p "$stamps"
+stamp="$stamps/$name.stamp"
+"${SSH[@]}" ppc-vm "test -d $remote" 2>/dev/null || rm -f "$stamp"
+next_stamp=$(mktemp "$stamps/.stamp.XXXXXX")
+
+exclude=(! -path './build/*' ! -path './build-ppc/*' ! -path './.git/*' ! -name .DS_Store)
+cd "$project"
+all_files=$(find . -type f "${exclude[@]}" | sort)
+if [[ -f $stamp ]]; then
+  changed=$(find . -type f "${exclude[@]}" -newer "$stamp" | sort)
+else
+  changed=$all_files
+fi
+
+count=$(print -n "$changed" | grep -c . || true)
+say "sending $count changed file(s) to Leopard…"
+if (( count > 0 )); then
+  print -rn "$changed" | COPYFILE_DISABLE=1 tar --format ustar --no-mac-metadata --no-xattrs \
+      -cf - -T - | "${SSH[@]}" ppc-vm "mkdir -p $remote && tar -C $remote -xf -"
+fi
+# Remove files deleted on the Mac since the last build.
+print -r "$all_files" | "${SSH[@]}" ppc-vm "cd $remote && find . -type f ! -path './build/*' | sort > /tmp/ppcbuild.lst && comm -23 /tmp/ppcbuild.lst - | while read -r f; do rm -f \"\$f\"; done" 2>/dev/null
+mv "$next_stamp" "$stamp"
+
+# --- Build -------------------------------------------------------------------------
+if [[ $kind == xcode ]]; then
+  (( ${#build_args} )) || build_args=(-configuration Release)
+  cmd="xcodebuild ${(j: :)${(q)build_args[@]}}"
+else
+  cmd="make ${(j: :)${(q)build_args[@]}}"
+fi
+say "building $name: $cmd"
+set +e
+"${SSH[@]}" ppc-vm "cd $remote && $cmd" 2>&1 | grep -v '_CFGetHostUUIDString'
+rc=${pipestatus[1]}
+set -e
+(( rc == 0 )) || die "build failed (exit $rc)"
+
+# --- Fetch products ------------------------------------------------------------------
+# Products only: Xcode's intermediate *.build folders stay in the VM.
+mkdir -p build-ppc
+"${SSH[@]}" ppc-vm "cd $remote && test -d build && tar -cf - --exclude '*.build' -C build ." \
+  | tar -C build-ppc -xf - 2>/dev/null || true
+say "products in ${project}/build-ppc:"
+find build-ppc -maxdepth 3 \( -name '*.app' -o -name '*.framework' -o -name '*.bundle' -o -type f -perm +111 \) \
+  ! -path '*/Contents/*' | sed 's/^/  /' >&2

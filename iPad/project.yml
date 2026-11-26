@@ -1,0 +1,112 @@
+# Boot Chime for iPad. Generate the Xcode project with:  xcodegen generate
+# (QEMU must be built and staged first; see README.md.)
+name: PPCStudioPad
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+include:
+  - path: Signing.yml
+    relativePaths: false
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+targets:
+  PPCStudio:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: ../App/Sources/VNCClient.swift
+        group: Shared with Mac
+      - path: ../App/Sources/QEMUMonitor.swift
+        group: Shared with Mac
+      - path: ../App/Sources/Machine.swift
+        group: Shared with Mac
+      - path: ../App/Sources/AudioOutput.swift
+        group: Shared with Mac
+      - path: ../App/Sources/Mac128K.swift
+        group: Shared with Mac
+      # Mini vMac as a Macintosh 128K (vmac/build-vmac.sh gathers it).
+      - path: ../vmac/core
+        excludes:
+          - "include/**"
+          - "*.r"
+          - "*.icns"
+          - "*.ico"
+      - path: Resources/Assets.xcassets
+      - path: Resources/qemu
+        type: folder
+        buildPhase: resources
+      - path: jit/stikdebug-legacy.js
+        buildPhase: resources
+    dependencies:
+      - framework: Vendor/Frameworks/ffi.8.framework
+        embed: true
+        link: false
+      - framework: Vendor/Frameworks/gio-2.0.0.framework
+        embed: true
+        link: false
+      - framework: Vendor/Frameworks/glib-2.0.0.framework
+        embed: true
+        link: false
+      - framework: Vendor/Frameworks/gmodule-2.0.0.framework
+        embed: true
+        link: false
+      - framework: Vendor/Frameworks/gobject-2.0.0.framework
+        embed: true
+        link: false
+      - framework: Vendor/Frameworks/iconv.2.framework
+        embed: true
+        link: false
+      - framework: Vendor/Frameworks/intl.8.framework
+        embed: true
+        link: false
+      - framework: Vendor/Frameworks/pixman-1.0.framework
+        embed: true
+        link: false
+      - framework: Vendor/Frameworks/qemu-ppc-softmmu.framework
+        embed: true
+        link: false
+      - framework: Vendor/Frameworks/slirp.0.framework
+        embed: true
+        link: false
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Boot Chime
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # qemu.log shows up in Files › On My iPad › Boot Chime.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    entitlements:
+      path: Resources/PPCStudio.entitlements
+      properties:
+        # Room for Leopard's 2 GB of RAM plus QEMU's JIT cache.
+        com.apple.developer.kernel.increased-memory-limit: true
+    settings:
+      base:
+        PRODUCT_NAME: Boot Chime
+        PRODUCT_MODULE_NAME: PPCStudio
+        TARGETED_DEVICE_FAMILY: "2"
+        # make-ipa.sh stamps each build with its date and time (shown on the setup screen).
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridging.h
+        # Mini vMac (1980s-style C) warns a lot; QEMULoader.c is ours and clean.
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(PROJECT_DIR)/Vendor/Frameworks"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO

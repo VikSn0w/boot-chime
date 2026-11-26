@@ -1,0 +1,10 @@
+# Your signing details. Set DEVELOPMENT_TEAM to your Apple ID's team (Xcode ›
+# Settings › Accounts shows it), and if Xcode says the bundle ID is taken,
+# change PRODUCT_BUNDLE_IDENTIFIER to anything unique. Then: xcodegen generate
+targets:
+  PPCStudio:
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.ppcstudio.ipad
+        DEVELOPMENT_TEAM: ABCDE12345  # your team ID
+        CODE_SIGN_STYLE: Automatic
