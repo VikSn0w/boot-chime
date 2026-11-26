@@ -40,3 +40,7 @@ iPad/scripts/make-ipa.sh         # iPad app -> Boot Chime.ipa, for SideStore
   `iPad/patches/`.
 - [Mini vMac](https://www.gryphel.com/c/minivmac/) by Paul C. Pratt; the glue is
   `vmac/OSGLUPPC.c`.
+
+## License
+
+GPL-2.0, the same as QEMU and Mini vMac. See [LICENSE](LICENSE).
